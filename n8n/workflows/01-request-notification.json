@@ -1,0 +1,245 @@
+{
+  "id": "lendloopReqNotif",
+  "name": "LendLoop – Request notification",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "lendloopErrorHdl",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "nodes": [
+    {
+      "id": "rn-webhook",
+      "name": "Webhook from Convex",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f1d1c52-6a43-4d55-9a57-3b1f5e0c2a11",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "rn-verify",
+      "name": "Verify signature + dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Verify the HMAC signature Convex put on this request, and drop duplicates.\n// The secret comes from the environment, never from this workflow's JSON.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_N8N_SECRET;\nif (!secret) throw new Error('LENDLOOP_N8N_SECRET is not set');\n\nconst { headers, body } = $input.first().json;\nconst ts = headers['x-lendloop-timestamp'];\nconst sig = String(headers['x-lendloop-signature'] || '');\n// Convex sends compact JSON; re-serialising the parsed body reproduces it byte for byte.\nconst raw = JSON.stringify(body);\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(ts + '.' + raw).digest('hex');\nconst fresh = Math.abs(Date.now() - Number(ts)) < 5 * 60 * 1000;\nconst valid = fresh && sig.length === expected.length &&\n  crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\n\n// Idempotency: remember recent event keys so a Convex retry never notifies twice.\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\nconst duplicate = valid && store.seen.includes(body.eventKey);\nif (valid && !duplicate) {\n  store.seen.push(body.eventKey);\n  if (store.seen.length > 1000) store.seen = store.seen.slice(-1000);\n}\nreturn [{ json: { valid, duplicate, event: valid ? body : null } }];"
+      }
+    },
+    {
+      "id": "rn-if-valid",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "rn-if-valid-c",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "rn-if-new",
+      "name": "New event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "rn-if-new-c",
+              "leftValue": "={{ !$json.duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "rn-accept",
+      "name": "Respond 202",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        -200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"accepted\": true } }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "rn-notify",
+      "name": "Notify user (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -200
+      ],
+      "parameters": {
+        "jsCode": "// Mock notification: logs the message instead of sending it.\n// Swap this node for Send Email / Slack / Discord; it already has everything it needs.\nconst e = $json.event;\nconst lines = {\n  'loan.requested': `someone asked to borrow your ${e.toolName} (${e.startDate} to ${e.endDate}).`,\n  'loan.approved': `good news: your request for the ${e.toolName} was approved (${e.startDate} to ${e.endDate}).`,\n  'loan.declined': `your request for the ${e.toolName} was declined.`,\n  'loan.cancelled': `a request for your ${e.toolName} was cancelled.`,\n  'loan.returned': `The ${e.toolName} was marked as returned. Thanks for borrowing responsibly.`,\n};\nconst message = { to: e.recipient.email, subject: 'LendLoop update', text: `Hi ${e.recipient.firstName}, ${lines[e.event] || 'your loan was updated.'}` };\nconsole.log('[LendLoop notification]', JSON.stringify(message));\nreturn [{ json: { notified: true, eventKey: e.eventKey, to: message.to } }];"
+      }
+    },
+    {
+      "id": "rn-dup",
+      "name": "Respond 200 (duplicate)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"accepted\": true, \"duplicate\": true } }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "rn-reject",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        150
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"invalid signature\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook from Convex": {
+      "main": [
+        [
+          {
+            "node": "Verify signature + dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature + dedupe": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "New event?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New event?": {
+      "main": [
+        [
+          {
+            "node": "Respond 202",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 (duplicate)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond 202": {
+      "main": [
+        [
+          {
+            "node": "Notify user (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

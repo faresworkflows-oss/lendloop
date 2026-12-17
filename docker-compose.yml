@@ -1,0 +1,29 @@
+# Local n8n for LendLoop. Secrets come from .env (see .env.example), never from
+# the workflow JSON.
+#
+#   docker compose up -d
+#   docker compose exec n8n n8n import:workflow --separate --input=/workflows
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    ports:
+      - "5678:5678"
+    environment:
+      GENERIC_TIMEZONE: UTC
+      TZ: UTC
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env}
+      # Code nodes need Node's crypto module for HMAC signing.
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      # Workflows read the two LENDLOOP_* variables below with $env.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      LENDLOOP_N8N_SECRET: ${N8N_SHARED_SECRET:?set N8N_SHARED_SECRET in .env}
+      # Convex HTTP actions URL. host.docker.internal reaches a local `npx convex dev` backend.
+      LENDLOOP_CONVEX_SITE_URL: ${CONVEX_SITE_URL:-http://host.docker.internal:3211}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+volumes:
+  n8n_data:

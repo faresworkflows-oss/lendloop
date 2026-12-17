@@ -1,0 +1,48 @@
+{
+  "id": "lendloopErrorHdl",
+  "name": "LendLoop – Error handler",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "eh-trigger",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "eh-alert",
+      "name": "Log failure alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Runs whenever a LendLoop workflow fails (after its retries), so failures\n// are never silent. Logs a structured alert; swap for Slack/email in production.\nconst e = $json;\nconst alert = {\n  workflow: e.workflow?.name,\n  failedNode: e.execution?.lastNodeExecuted,\n  error: e.execution?.error?.message,\n  executionUrl: e.execution?.url,\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop automation failure]', JSON.stringify(alert));\nreturn [{ json: alert }];"
+      }
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Log failure alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}
